@@ -18,12 +18,12 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::mem;
-use bytes::BufMut;
+use bytes::{BufMut, Bytes};
 
 use anyhow::Result;
 
 use super::{BlockMeta, SsTable};
-use crate::{block::BlockBuilder, key::KeySlice, lsm_storage::BlockCache};
+use crate::{block::BlockBuilder, key::KeySlice, key::KeyBytes, lsm_storage::BlockCache};
 
 /// Builds an SSTable from key-value pairs.
 pub struct SsTableBuilder {
@@ -53,19 +53,27 @@ impl SsTableBuilder {
     /// Note: You should split a new block when the current block is full.(`std::mem::replace` may
     /// be helpful here)
     pub fn add(&mut self, key: KeySlice, value: &[u8]) {
-        let full = self.builder.add(key, value);
-        if !full {
+        let partial = self.builder.add(key, value);
+        if !partial {
             let old = mem::replace(&mut self.builder, BlockBuilder::new(self.block_size)); // replaces the block builder in memory
             self.builder.add(key, value);
             let block = old.build().encode();
+
+            let len = self.data.len();
+            let blockm = BlockMeta{
+                offset: len,
+                first_key:  KeyBytes::from_bytes(Bytes::from(mem::take(&mut self.first_key))),
+                last_key:   KeyBytes::from_bytes(Bytes::from(mem::take(&mut self.last_key)))
+            };
+            self.meta.push(blockm);
+
             self.data.put_slice(&block); // finished blocks
-            self.first_key.clear();
         } 
         if self.first_key.is_empty() {
             self.first_key.put_slice(&(key.raw_ref())); 
         }
         self.last_key.clear();
-        self.last_key.put_slice(&(key.raw_ref()));
+        self.last_key.put_slice(&(key.raw_ref())); 
     }
 
     /// Get the estimated size of the SSTable.
