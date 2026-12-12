@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 pub use builder::SsTableBuilder;
+use bytes::{BufMut, Bytes};
 use bytes::Buf;
 pub use iterator::SsTableIterator;
 
@@ -50,15 +51,36 @@ impl BlockMeta {
     /// in order to help keep track of `first_key` when decoding from the same buffer in the future.
     pub fn encode_block_meta(
         block_meta: &[BlockMeta],
-        #[allow(clippy::ptr_arg)] // remove this allow after you finish
         buf: &mut Vec<u8>,
     ) {
-        unimplemented!()
+        buf.put_u64(u64::try_from(block_meta.len()).unwrap());
+        for meta in block_meta {
+            buf.put_u64(u64::try_from(meta.offset).unwrap()); // large enough size
+            buf.put_u64(u64::try_from(meta.first_key.len()).unwrap());
+            buf.put_slice(meta.first_key.raw_ref());
+            buf.put_u64(u64::try_from(meta.last_key.len()).unwrap());
+            buf.put_slice(meta.last_key.raw_ref());
+        }
     }
 
     /// Decode block meta from a buffer.
-    pub fn decode_block_meta(buf: impl Buf) -> Vec<BlockMeta> {
-        unimplemented!()
+    pub fn decode_block_meta(mut buf: impl Buf) -> Vec<BlockMeta> {
+        let mut bm = Vec::new();
+        let len = buf.get_u64() as usize;
+        for i in 0..len {
+            let offset = buf.get_u64() as usize; // moves cursor
+            let first_key_len = buf.get_u64() as usize; 
+            let first_key = buf.copy_to_bytes(first_key_len);
+            let second_key_len = buf.get_u64() as usize;
+            let second_key = buf.copy_to_bytes(second_key_len);
+            let blockm = BlockMeta{
+                offset: offset,
+                first_key:  KeyBytes::from_bytes(first_key),
+                last_key:   KeyBytes::from_bytes(second_key)
+            };
+            bm.push(blockm);
+        }
+        bm
     }
 }
 
@@ -120,9 +142,30 @@ impl SsTable {
         Self::open(0, None, file)
     }
 
-    /// Open SSTable from a file.
+    /// Open SSTable from a file. Only opens the meta, not the whole file
     pub fn open(id: usize, block_cache: Option<Arc<BlockCache>>, file: FileObject) -> Result<Self> {
-        unimplemented!()
+        let meta_offset = file.read(file.size() - 8, 8)?; // 8 is inferred as u64
+        let metaoff = (&meta_offset[..]).get_u64();
+        let meta = file.read(metaoff, file.size() - 8 - metaoff)?;
+        let blockm = BlockMeta::decode_block_meta(&meta[..]); // &meta[..] is a slice
+        let mut firstk = KeyBytes::default();
+        let mut lastk = KeyBytes::default();
+        if !blockm.is_empty(){
+            firstk = blockm[0].first_key.clone();
+            lastk = blockm[blockm.len()-1].last_key.clone();
+        }
+        let sst = Self {
+            file: file,
+            block_meta:blockm,
+            block_meta_offset: metaoff as usize,
+            id: id,
+            block_cache: block_cache,
+            first_key: firstk,
+            last_key: lastk,
+            bloom: None,
+            max_ts: 0
+        };
+        Ok(sst)
     }
 
     /// Create a mock SST with only first key + last key metadata

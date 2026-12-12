@@ -22,8 +22,9 @@ use bytes::{BufMut, Bytes};
 
 use anyhow::Result;
 
-use super::{BlockMeta, SsTable};
-use crate::{block::BlockBuilder, key::KeySlice, key::KeyBytes, lsm_storage::BlockCache};
+
+use super::{BlockMeta, SsTable, FileObject};
+use crate::{block::BlockBuilder, key::{KeySlice,KeyBytes}, lsm_storage::BlockCache};
 
 /// Builds an SSTable from key-value pairs.
 pub struct SsTableBuilder {
@@ -81,17 +82,51 @@ impl SsTableBuilder {
     /// Since the data blocks contain much more data than meta blocks, just return the size of data
     /// blocks here.
     pub fn estimated_size(&self) -> usize {
-        unimplemented!()
+        self.data.len()
     }
 
     /// Builds the SSTable and writes it to the given path. Use the `FileObject` structure to manipulate the disk objects.
     pub fn build(
-        #[allow(unused_mut)] mut self,
+        #[allow(unused_mut)] mut self, // this isn't borrowing and after call it clears the object
         id: usize,
         block_cache: Option<Arc<BlockCache>>,
         path: impl AsRef<Path>,
     ) -> Result<SsTable> {
-        unimplemented!()
+        // current block flush
+        let mut firstk = KeyBytes::default();
+        let mut lastk = KeyBytes::default();
+        if !self.builder.is_empty(){
+            let current = mem::replace(&mut self.builder, BlockBuilder::new(self.block_size));
+            let current_block = current.build().encode();
+            let len = self.data.len();
+            let blockm = BlockMeta{
+                offset: len,
+                first_key:  KeyBytes::from_bytes(Bytes::from(mem::take(&mut self.first_key))),
+                last_key:   KeyBytes::from_bytes(Bytes::from(mem::take(&mut self.last_key)))
+            };
+            self.meta.push(blockm);
+            self.data.put_slice(&current_block);
+        }
+        if !self.meta.is_empty(){
+            firstk = self.meta[0].first_key.clone();
+            lastk = self.meta[self.meta.len() - 1].last_key.clone();
+        }
+        let data_len = self.data.len();
+        BlockMeta::encode_block_meta(&self.meta,&mut self.data);
+        self.data.put_u64(u64::try_from(data_len).unwrap()); // [ data blocks ][ meta section ][ footer ] -> footer is the size of the data block
+        let file = FileObject::create(path.as_ref(), self.data)?;
+        let sst =  SsTable {
+            file: file,
+            block_meta: self.meta,
+            block_meta_offset: data_len,
+            id: id,
+            block_cache: block_cache,
+            first_key: firstk,
+            last_key: lastk,
+            bloom: None,
+            max_ts: 0
+        };
+        Ok(sst)
     }
 
     #[cfg(test)]
